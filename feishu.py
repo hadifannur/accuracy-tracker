@@ -67,7 +67,7 @@ def get_appeal_doc_tokens(token, sheet_id, row_indices):
         if isinstance(cell, list):
             for item in cell:
                 if isinstance(item, dict) and item.get("type") == "mention" and item.get("token"):
-                    result[idx] = {"token": item["token"], "text": item.get("text", "")}
+                    result[idx] = {"token": item["token"], "text": item.get("text", ""), "link": item.get("link", "")}
                     break
     return result
 
@@ -705,6 +705,14 @@ def duplicate_task_dimension_sheets(token):
                 copy_sheet1_from_example(token, sp_token)
             except Exception as e:
                 print(f"  ERROR copy_sheet1_from_example: {e}")
+            try:
+                copy_names_to_individual_tracker(token, sp_token, doc.get("link", ""), doc.get("text", ""))
+            except Exception as e:
+                print(f"  ERROR copy_names_to_individual_tracker: {e}")
+            try:
+                update_task_status_released(token, doc.get("text", ""))
+            except Exception as e:
+                print(f"  ERROR update_task_status_released: {e}")
             continue
 
         print(f"  Found: [{task_dim_sheet['sheetId']}] {task_dim_sheet['title']}")
@@ -740,6 +748,145 @@ def duplicate_task_dimension_sheets(token):
             copy_sheet1_from_example(token, sp_token)
         except Exception as e:
             print(f"  ERROR copy_sheet1_from_example: {e}")
+
+        try:
+            copy_names_to_individual_tracker(token, sp_token, doc.get("link", ""), doc.get("text", ""))
+        except Exception as e:
+            print(f"  ERROR copy_names_to_individual_tracker: {e}")
+
+        try:
+            update_task_status_released(token, doc.get("text", ""))
+        except Exception as e:
+            print(f"  ERROR update_task_status_released: {e}")
+
+
+def update_task_status_released(token, task_name):
+    """Find rows in b99216 where col B matches task_name and set col P to 'Appeal Has Been Released'."""
+    SHEET_ID = "b99216"
+    rows = get_sheet_values(token, KL_PERFOMANCE_TRACKER, f"{SHEET_ID}!A1:P")
+    updates = []
+    for i, row in enumerate(rows[1:], start=2):
+        while len(row) < 2:
+            row.append(None)
+        col_b = get_cell_text(row[1]).strip()
+        if col_b == task_name.strip():
+            updates.append(i)
+    if not updates:
+        print(f"  INFO: No rows found in Task Tracker matching '{task_name}'.")
+        return
+    for row_i in updates:
+        write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                           f"{SHEET_ID}!P{row_i}:P{row_i}",
+                           [["Appeal Has Been Released"]])
+    print(f"  OK: Updated Task Status to 'Appeal Has Been Released' for {len(updates)} row(s) matching '{task_name}'.")
+
+
+def copy_names_to_individual_tracker(token, sp_token, wiki_url="", link_text=""):
+    """Read Sheet1 col B names where col I or J has a computed numeric value, append to Individual Performance Tracker col G."""
+    DEST_SHEET_NAME = "Individual Performance Tracker"
+
+    # ── find Sheet1 in target spreadsheet ────────────────────────────────────
+    meta = get_spreadsheet_metadata(token, sp_token)
+    sheet1 = next((s for s in meta["sheets"] if s["title"] == "Sheet1"), None)
+    if not sheet1:
+        print("  WARN: Sheet1 not found in target spreadsheet.")
+        return
+    sid = sheet1["sheetId"]
+
+    # ── read col B, I, J with FormattedValue so formulas are evaluated ────────
+    r = requests.get(
+        f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/values/{sid}!A1:J",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"valueRenderOption": "FormattedValue"}
+    )
+    r.raise_for_status()
+    rd = r.json()
+    if rd["code"] != 0:
+        raise Exception(f"Failed to read Sheet1: {rd['msg']}")
+    rows = rd["data"]["valueRange"]["values"]
+
+    names_to_copy = []
+    for row in rows[1:]:  # skip header row
+        while len(row) < 10:
+            row.append(None)
+        name = get_cell_text(row[1])           # col B
+        submission = get_cell_text(row[6])     # col G (Submission Cases)
+        before_appeal = get_cell_text(row[8])  # col I (computed)
+        after_appeal = get_cell_text(row[9])   # col J (computed)
+        if name and (before_appeal.strip() or after_appeal.strip()):
+            names_to_copy.append((name, submission.strip(), before_appeal.strip(), after_appeal.strip()))
+
+    if not names_to_copy:
+        print("  INFO: No names with computed appeal values found in Sheet1.")
+        return
+
+    # ── find Individual Performance Tracker in KL tracker ────────────────────
+    kl_meta = get_spreadsheet_metadata(token, KL_PERFOMANCE_TRACKER)
+    dest_sheet = next((s for s in kl_meta["sheets"] if s["title"] == DEST_SHEET_NAME), None)
+    if not dest_sheet:
+        print(f"  WARN: Sheet '{DEST_SHEET_NAME}' not found in KL_PERFOMANCE_TRACKER.")
+        return
+    dest_sid = dest_sheet["sheetId"]
+
+    # ── find next empty row in col G ──────────────────────────────────────────
+    try:
+        existing = get_sheet_values(token, KL_PERFOMANCE_TRACKER, f"{dest_sid}!G1:G")
+        next_row = len(existing) + 1
+    except Exception:
+        next_row = 1
+
+    def to_num(v):
+        if v is None or str(v).strip() == '':
+            return v
+        s = str(v).strip()
+        if s.endswith('%'):
+            try:
+                return round(float(s[:-1]) / 100, 10)
+            except ValueError:
+                return v
+        try:
+            return int(s) if s.lstrip('-').isdigit() else float(s)
+        except (ValueError, TypeError):
+            return v
+
+    # ── write names to col G, submission to col L, before appeal to col M, after appeal to col N ──
+    end_row = next_row + len(names_to_copy) - 1
+    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                       f"{dest_sid}!B{next_row}:B{end_row}",
+                       [["Online"] for _ in names_to_copy])
+    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                       f"{dest_sid}!G{next_row}:G{end_row}",
+                       [[n] for n, s, b, a in names_to_copy])
+    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                       f"{dest_sid}!L{next_row}:L{end_row}",
+                       [[to_num(s)] for n, s, b, a in names_to_copy])
+    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                       f"{dest_sid}!M{next_row}:M{end_row}",
+                       [[to_num(b)] for n, s, b, a in names_to_copy])
+    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                       f"{dest_sid}!N{next_row}:N{end_row}",
+                       [[to_num(a)] for n, s, b, a in names_to_copy])
+
+    # ── write hyperlinks to the spreadsheet in col C via v3 batch_update ─────
+    sp_url = wiki_url or f"https://bytedance.larkoffice.com/sheets/{sp_token}"
+    display_text = link_text or sp_token
+    link_values = [
+        [[{"type": "link", "link": {"text": display_text, "link": sp_url}}]]
+        for _ in names_to_copy
+    ]
+    lr = requests.post(
+        f"https://open.feishu.cn/open-apis/sheets/v3/spreadsheets/{KL_PERFOMANCE_TRACKER}/sheets/{dest_sid}/values/batch_update",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        json={"value_ranges": [{"range": f"{dest_sid}!C{next_row}:C{end_row}", "values": link_values}]}
+    )
+    lr.raise_for_status()
+    ld = lr.json()
+    if ld["code"] != 0:
+        print(f"  WARN: Hyperlink write failed: {ld['msg']}")
+    else:
+        print(f"  OK: Hyperlinks written to col C.")
+
+    print(f"  OK: {len(names_to_copy)} name(s) written to '{DEST_SHEET_NAME}' G/L/M/N/C starting row {next_row}.")
 
 
 if __name__ == "__main__":
