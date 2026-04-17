@@ -426,6 +426,12 @@ def copy_sheet1_from_example(token, sp_token):
         return
     tgt_id = tgt_sheet["sheetId"]
 
+    # ── skip if Sheet1 already has data ──────────────────────────────────────
+    existing_check = get_sheet_values(token, sp_token, f"{tgt_id}!A2:B2")
+    if existing_check and any(get_cell_text(c) for c in existing_check[0]):
+        print(f"  INFO: Sheet1 already has data, skipping copy.")
+        return
+
     # ── read source with Formula render so we get formula strings ────────────
     url = f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{EXAMPLE_SHEET}/values/{ex_id}!A1:J"
     res = requests.get(url, headers={"Authorization": f"Bearer {token}"},
@@ -734,70 +740,6 @@ def duplicate_task_dimension_sheets(token):
             copy_sheet1_from_example(token, sp_token)
         except Exception as e:
             print(f"  ERROR copy_sheet1_from_example: {e}")
-
-        try:
-            copy_names_to_individual_tracker(token, sp_token)
-        except Exception as e:
-            print(f"  ERROR copy_names_to_individual_tracker: {e}")
-
-
-def copy_names_to_individual_tracker(token, sp_token):
-    """Read Sheet1 col B names where col I or J has a value, append to Individual Performance Tracker col G."""
-    DEST_SHEET_NAME = "Individual Performance Tracker"
-
-    # ── find Sheet1 in target spreadsheet ────────────────────────────────────
-    meta = get_spreadsheet_metadata(token, sp_token)
-    sheet1 = next((s for s in meta["sheets"] if s["title"] == "Sheet1"), None)
-    if not sheet1:
-        print("  WARN: Sheet1 not found in target spreadsheet.")
-        return
-    sid = sheet1["sheetId"]
-
-    # ── read col B, I, J from Sheet1 with computed values (skip header row 1) ─
-    url = f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/values/{sid}!A1:J"
-    r = requests.get(url, headers={"Authorization": f"Bearer {token}"},
-                     params={"valueRenderOption": "ToString"})
-    r.raise_for_status()
-    rd = r.json()
-    if rd["code"] != 0:
-        raise Exception(f"Failed to read Sheet1: {rd['msg']}")
-    rows = rd["data"]["valueRange"]["values"]
-
-    names_to_copy = []
-    for row in rows[1:]:  # skip header
-        while len(row) < 10:
-            row.append(None)
-        name = get_cell_text(row[1])  # col B
-        before_appeal = get_cell_text(row[8])   # col I (computed)
-        after_appeal = get_cell_text(row[9])     # col J (computed)
-        if name and (before_appeal.strip() or after_appeal.strip()):
-            names_to_copy.append(name)
-
-    if not names_to_copy:
-        print("  INFO: No names with appeal values found in Sheet1.")
-        return
-
-    # ── find Individual Performance Tracker sheet in KL tracker ──────────────
-    kl_meta = get_spreadsheet_metadata(token, KL_PERFOMANCE_TRACKER)
-    dest_sheet = next((s for s in kl_meta["sheets"] if s["title"] == DEST_SHEET_NAME), None)
-    if not dest_sheet:
-        print(f"  WARN: Sheet '{DEST_SHEET_NAME}' not found in KL_PERFOMANCE_TRACKER.")
-        return
-    dest_sid = dest_sheet["sheetId"]
-
-    # ── find next empty row in col G ──────────────────────────────────────────
-    try:
-        existing = get_sheet_values(token, KL_PERFOMANCE_TRACKER, f"{dest_sid}!G1:G")
-        next_row = len(existing) + 1
-    except Exception:
-        next_row = 1
-
-    # ── write names ───────────────────────────────────────────────────────────
-    end_row = next_row + len(names_to_copy) - 1
-    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
-                       f"{dest_sid}!G{next_row}:G{end_row}",
-                       [[n] for n in names_to_copy])
-    print(f"  OK: {len(names_to_copy)} name(s) written to '{DEST_SHEET_NAME}' col G starting row {next_row}.")
 
 
 if __name__ == "__main__":
