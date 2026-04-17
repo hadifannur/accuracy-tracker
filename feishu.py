@@ -408,89 +408,242 @@ def setup_task_data_record_columns(token, sp_token, sheet_id, example_sheet_id):
             print(f"  WARN: Could not copy validation for '{header_name}': {e}")
 
 
-def copy_names_to_kl_tracker(token, sp_token):
-    """Read names from Sheet1 in sp_token and write to Individual Performance Tracker in KL_PERFOMANCE_TRACKER."""
-    # Find Sheet1 in the target spreadsheet
+def copy_sheet1_from_example(token, sp_token):
+    """Copy Sheet1 from EXAMPLE_SHEET to Sheet1 in target spreadsheet: formulas, values, validations, column widths, styles."""
+    # ── locate source sheet ──────────────────────────────────────────────────
+    ex_meta = get_spreadsheet_metadata(token, EXAMPLE_SHEET)
+    ex_sheet = next((s for s in ex_meta["sheets"] if s["title"] == "Sheet1"), None)
+    if not ex_sheet:
+        print(f"  WARN: Sheet1 not found in EXAMPLE_SHEET, skipping.")
+        return
+    ex_id = ex_sheet["sheetId"]
+
+    # ── locate target sheet ──────────────────────────────────────────────────
     tgt_meta = get_spreadsheet_metadata(token, sp_token)
     tgt_sheet = next((s for s in tgt_meta["sheets"] if s["title"] == "Sheet1"), None)
     if not tgt_sheet:
-        print(f"  WARN: Sheet1 not found in spreadsheet {sp_token}, skipping copy_names_to_kl_tracker.")
+        print(f"  WARN: Sheet1 not found in target {sp_token}, skipping.")
         return
     tgt_id = tgt_sheet["sheetId"]
 
-    # Read header row to confirm column positions
-    header_range = f"{tgt_id}!A1:T1"
-    header_data = get_sheet_values(token, sp_token, header_range)
-    if not header_data or not header_data[0]:
-        print(f"  WARN: Sheet1 header row empty, skipping.")
-        return
-    headers = header_data[0]
-
-    # Read all data rows (row 2 onwards) with computed values
-    data_range = f"{tgt_id}!A2:T"
-    url = f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/values/{data_range}"
-    res = requests.get(url, headers={"Authorization": f"Bearer {token}"}, params={"valueRenderOption": "ToString"})
+    # ── read source with Formula render so we get formula strings ────────────
+    url = f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{EXAMPLE_SHEET}/values/{ex_id}!A1:J"
+    res = requests.get(url, headers={"Authorization": f"Bearer {token}"},
+                       params={"valueRenderOption": "Formula"})
     res.raise_for_status()
     d = res.json()
     if d["code"] != 0:
-        raise Exception(f"Failed to read Sheet1 data: {d['msg']}")
+        raise Exception(f"Failed to read EXAMPLE_SHEET Sheet1: {d['msg']}")
     rows = d["data"]["valueRange"].get("values") or []
 
-    # col B=index 1 (Name), col G=index 6 (Submission Cases), col I=index 8 (before appeal), col J=index 9 (after appeal)
-    COL_NAME = 1
-    COL_SUBMISSION = 6
-    COL_BEFORE = 8
-    COL_AFTER = 9
-
-    def safe_get(row, idx):
-        if idx < len(row):
-            v = row[idx]
-            return v if v is not None and str(v).strip() != "" else None
-        return None
-
-    valid_rows = []
-    for row in rows:
-        name = safe_get(row, COL_NAME)
-        before = safe_get(row, COL_BEFORE)
-        after = safe_get(row, COL_AFTER)
-        if name and before is not None and after is not None:
-            submission = safe_get(row, COL_SUBMISSION)
-            valid_rows.append((name, submission, before, after))
-
-    if not valid_rows:
-        print(f"  INFO: No rows with name+before+after in Sheet1, nothing to write.")
+    if not rows:
+        print(f"  WARN: EXAMPLE_SHEET Sheet1 has no data, skipping.")
         return
 
-    # Find Individual Performance Tracker sheet in KL_PERFOMANCE_TRACKER
-    tracker_meta = get_spreadsheet_metadata(token, KL_PERFOMANCE_TRACKER)
-    ipt_sheet = next((s for s in tracker_meta["sheets"] if s["title"] == "Individual Performance Tracker"), None)
-    if not ipt_sheet:
-        raise Exception("Individual Performance Tracker sheet not found in KL_PERFOMANCE_TRACKER")
-    ipt_id = ipt_sheet["sheetId"]
+    n_rows = len(rows)
+    n_cols = 10  # A:J
 
-    # Find next empty row in col G
-    col_g_range = f"{ipt_id}!G1:G"
-    col_g_data = get_sheet_values(token, KL_PERFOMANCE_TRACKER, col_g_range)
-    next_row = len(col_g_data) + 1 if col_g_data else 1
+    # Pad rows to exactly 10 columns
+    padded = [row + [None] * (n_cols - len(row)) if len(row) < n_cols else row[:n_cols]
+              for row in rows]
 
-    # Write: G=name, H=None, I=None, J=None, K=None, L=submission, M=before, N=after
-    write_rows = []
-    for (name, submission, before, after) in valid_rows:
-        write_rows.append([name, None, None, None, None, submission, before, after])
+    # ── separate plain values from formulas ───────────────────────────────────
+    # formula_cells: {(r, c): formula_string}
+    formula_cells = {}
+    plain = [list(row) for row in padded]
+    for r, row in enumerate(padded):
+        for c, cell in enumerate(row):
+            if isinstance(cell, str) and cell.startswith("="):
+                formula_cells[(r, c)] = cell
+                plain[r][c] = None  # don't write formula as plain text
 
-    end_row = next_row + len(write_rows) - 1
-    write_range = f"{ipt_id}!G{next_row}:N{end_row}"
-    write_url = f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{KL_PERFOMANCE_TRACKER}/values"
-    write_res = requests.put(
-        write_url,
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        json={"valueRange": {"range": write_range, "values": write_rows}}
+    # ── write plain values first (v2) ─────────────────────────────────────────
+    BATCH = 500
+    for start in range(0, n_rows, BATCH):
+        end = min(start + BATCH, n_rows)
+        write_range = f"{tgt_id}!A{start + 1}:J{end}"
+        write_sheet_values(token, sp_token, write_range, plain[start:end])
+    print(f"  OK: Sheet1 plain values written ({n_rows} rows).")
+
+    # ── write formulas (v3 batch_update, 10 at a time) ────────────────────────
+    if formula_cells:
+        v3_url = f"https://open.feishu.cn/open-apis/sheets/v3/spreadsheets/{sp_token}/sheets/{tgt_id}/values/batch_update"
+        v3_headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"}
+
+        payloads = []
+        for (r, c), formula in sorted(formula_cells.items()):
+            col_letter = col_index_to_letter(c)
+            sheet_row = r + 1
+            cell_range = f"{tgt_id}!{col_letter}{sheet_row}:{col_letter}{sheet_row}"
+            payloads.append({
+                "range": cell_range,
+                "values": [[[{"type": "formula", "formula": {"formula": formula}}]]]
+            })
+
+        for i in range(0, len(payloads), 10):
+            batch_res = requests.post(v3_url, headers=v3_headers,
+                                      json={"value_ranges": payloads[i:i + 10]})
+            batch_res.raise_for_status()
+            bd = batch_res.json()
+            if bd["code"] != 0:
+                print(f"  WARN: Formula batch {i//10 + 1} failed: {bd['msg']}")
+        print(f"  OK: {len(formula_cells)} formula cell(s) written.")
+
+    # ── copy data validations ─────────────────────────────────────────────────
+    validations = get_data_validations(token, EXAMPLE_SHEET, f"{ex_id}!A1:J{n_rows}")
+    copied_validations = 0
+    for v in validations:
+        for src_range in v.get("ranges", []):
+            dest_range = src_range.replace(ex_id, tgt_id)
+            try:
+                set_data_validation(token, sp_token, dest_range, v)
+                copied_validations += 1
+            except Exception as e:
+                print(f"  WARN: Validation copy failed for {dest_range}: {e}")
+    if copied_validations:
+        print(f"  OK: {copied_validations} data validation range(s) copied.")
+
+    # ── set column widths for all columns to 124 px ──────────────────────────
+    tgt_meta = requests.get(
+        f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/metainfo",
+        headers={"Authorization": f"Bearer {token}"}
+    ).json()
+    tgt_sheet_info = next((s for s in tgt_meta["data"]["sheets"] if s["sheetId"] == tgt_id), None)
+    total_cols = tgt_sheet_info["columnCount"] if tgt_sheet_info else 26
+    total_rows = tgt_sheet_info["rowCount"] if tgt_sheet_info else 1000
+
+    cw_res = requests.put(
+        f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/dimension_range",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        json={
+            "dimension": {
+                "sheetId": tgt_id,
+                "majorDimension": "COLUMNS",
+                "startIndex": 1,
+                "endIndex": total_cols
+            },
+            "dimensionProperties": {"fixedSize": 124}
+        }
     )
-    write_res.raise_for_status()
-    wd = write_res.json()
-    if wd["code"] != 0:
-        raise Exception(f"Failed to write to Individual Performance Tracker: {wd['msg']}")
-    print(f"  OK: {len(write_rows)} rows written to Individual Performance Tracker at G{next_row}:N{end_row}.")
+    cw_res.raise_for_status()
+    cw_d = cw_res.json()
+    if cw_d["code"] != 0:
+        print(f"  WARN: Column width failed: {cw_d['msg']}")
+    else:
+        print(f"  OK: Sheet1 column widths set to 124px.")
+
+    # ── set column B width to 220px ───────────────────────────────────────────
+    requests.put(
+        f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/dimension_range",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        json={
+            "dimension": {"sheetId": tgt_id, "majorDimension": "COLUMNS", "startIndex": 2, "endIndex": 2},
+            "dimensionProperties": {"fixedSize": 220}
+        }
+    )
+
+    # ── set row heights to 32 px ──────────────────────────────────────────────
+    rh_res = requests.put(
+        f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/dimension_range",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        json={
+            "dimension": {
+                "sheetId": tgt_id,
+                "majorDimension": "ROWS",
+                "startIndex": 1,
+                "endIndex": total_rows
+            },
+            "dimensionProperties": {"fixedSize": 32}
+        }
+    )
+    rh_res.raise_for_status()
+    rh_d = rh_res.json()
+    if rh_d["code"] != 0:
+        print(f"  WARN: Row height failed: {rh_d['msg']}")
+    else:
+        print(f"  OK: Sheet1 row heights set to 32px.")
+
+    # ── merge A2:A12 (SP section) and A16:A{n_rows} (QA section) ─────────────
+    for merge_range in [f"{tgt_id}!A2:A12", f"{tgt_id}!A16:A20", f"{tgt_id}!A13:B13", f"{tgt_id}!A21:B21"]:
+        mr = requests.post(
+            f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/merge_cells",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+            json={"range": merge_range, "mergeType": "MERGE_ALL"}
+        )
+        mr.raise_for_status()
+        md = mr.json()
+        if md["code"] != 0:
+            print(f"  WARN: Merge {merge_range} failed: {md['msg']}")
+        else:
+            print(f"  OK: Merged {merge_range}.")
+
+    # ── format columns I and J as percentage ─────────────────────────────────
+    try:
+        set_cell_styles(token, sp_token, [{
+            "ranges": [f"{tgt_id}!I2:I{n_rows}", f"{tgt_id}!J2:J{n_rows}"],
+            "style": {"formatter": "0.00%"}
+        }])
+        print(f"  OK: Columns I and J formatted as percentage.")
+    except Exception as e:
+        print(f"  WARN: Could not format I/J as percentage: {e}")
+
+    # ── style header rows (row 1 and row 15) bold + background ───────────────
+    try:
+        set_cell_styles(token, sp_token, [
+            {
+                "ranges": [f"{tgt_id}!A1:J1", f"{tgt_id}!A15:J15"],
+                "style": {"font": {"bold": True}, "backColor": "#E8E8E8"}
+            },
+            {
+                "ranges": [f"{tgt_id}!A2:J2", f"{tgt_id}!A16:J16"],
+                "style": {"font": {"bold": False}}
+            },
+            {
+                "ranges": [f"{tgt_id}!A13:J13", f"{tgt_id}!A21:J21"],
+                "style": {"font": {"bold": True}}
+            }
+        ])
+        print(f"  OK: Sheet1 header styles applied, bold removed from rows 2 and 16.")
+    except Exception as e:
+        print(f"  WARN: Could not apply styles: {e}")
+
+    # ── center-align all cells ────────────────────────────────────────────────
+    try:
+        set_cell_styles(token, sp_token, [
+            {
+                "ranges": [f"{tgt_id}!A1:J{n_rows}"],
+                "style": {"hAlign": 1, "vAlign": 1}
+            },
+            {
+                "ranges": [f"{tgt_id}!D2:D12", f"{tgt_id}!D16:D20"],
+                "style": {"backColor": "#FBBFBC"}
+            },
+            {
+                "ranges": [f"{tgt_id}!C2:C12", f"{tgt_id}!E2:E12", f"{tgt_id}!H2:H12",
+                           f"{tgt_id}!C16:C20", f"{tgt_id}!E16:E20"],
+                "style": {"backColor": "#DEE0E3"}
+            },
+            {
+                "ranges": [f"{tgt_id}!H16:H20", f"{tgt_id}!F2:G12", f"{tgt_id}!F16:G20"],
+                "style": {"backColor": "#D5F6F2"}
+            },
+            {
+                "ranges": [f"{tgt_id}!A13:J13", f"{tgt_id}!A21:J21"],
+                "style": {"backColor": "#D9F5D6"}
+            },
+            {
+                "ranges": [f"{tgt_id}!A2:A2", f"{tgt_id}!A16:A16"],
+                "style": {"backColor": "#ECE2FE"}
+            },
+            {
+                "ranges": [f"{tgt_id}!J1:J1", f"{tgt_id}!J15:J15"],
+                "style": {"backColor": "#FFF258"}
+            }
+        ])
+        print(f"  OK: All cells center-aligned.")
+    except Exception as e:
+        print(f"  WARN: Could not center-align cells: {e}")
+
 
 
 def duplicate_task_dimension_sheets(token):
@@ -543,9 +696,9 @@ def duplicate_task_dimension_sheets(token):
         if already_exists:
             print(f"  SKIP: '{NEW_SHEET_NAME}' already exists.")
             try:
-                copy_names_to_kl_tracker(token, sp_token)
+                copy_sheet1_from_example(token, sp_token)
             except Exception as e:
-                print(f"  ERROR copy_names_to_kl_tracker: {e}")
+                print(f"  ERROR copy_sheet1_from_example: {e}")
             continue
 
         print(f"  Found: [{task_dim_sheet['sheetId']}] {task_dim_sheet['title']}")
@@ -578,9 +731,73 @@ def duplicate_task_dimension_sheets(token):
             print(f"  ERROR setting up columns: {e}")
 
         try:
-            copy_names_to_kl_tracker(token, sp_token)
+            copy_sheet1_from_example(token, sp_token)
         except Exception as e:
-            print(f"  ERROR copy_names_to_kl_tracker: {e}")
+            print(f"  ERROR copy_sheet1_from_example: {e}")
+
+        try:
+            copy_names_to_individual_tracker(token, sp_token)
+        except Exception as e:
+            print(f"  ERROR copy_names_to_individual_tracker: {e}")
+
+
+def copy_names_to_individual_tracker(token, sp_token):
+    """Read Sheet1 col B names where col I or J has a value, append to Individual Performance Tracker col G."""
+    DEST_SHEET_NAME = "Individual Performance Tracker"
+
+    # ── find Sheet1 in target spreadsheet ────────────────────────────────────
+    meta = get_spreadsheet_metadata(token, sp_token)
+    sheet1 = next((s for s in meta["sheets"] if s["title"] == "Sheet1"), None)
+    if not sheet1:
+        print("  WARN: Sheet1 not found in target spreadsheet.")
+        return
+    sid = sheet1["sheetId"]
+
+    # ── read col B, I, J from Sheet1 with computed values (skip header row 1) ─
+    url = f"https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/{sp_token}/values/{sid}!A1:J"
+    r = requests.get(url, headers={"Authorization": f"Bearer {token}"},
+                     params={"valueRenderOption": "ToString"})
+    r.raise_for_status()
+    rd = r.json()
+    if rd["code"] != 0:
+        raise Exception(f"Failed to read Sheet1: {rd['msg']}")
+    rows = rd["data"]["valueRange"]["values"]
+
+    names_to_copy = []
+    for row in rows[1:]:  # skip header
+        while len(row) < 10:
+            row.append(None)
+        name = get_cell_text(row[1])  # col B
+        before_appeal = get_cell_text(row[8])   # col I (computed)
+        after_appeal = get_cell_text(row[9])     # col J (computed)
+        if name and (before_appeal.strip() or after_appeal.strip()):
+            names_to_copy.append(name)
+
+    if not names_to_copy:
+        print("  INFO: No names with appeal values found in Sheet1.")
+        return
+
+    # ── find Individual Performance Tracker sheet in KL tracker ──────────────
+    kl_meta = get_spreadsheet_metadata(token, KL_PERFOMANCE_TRACKER)
+    dest_sheet = next((s for s in kl_meta["sheets"] if s["title"] == DEST_SHEET_NAME), None)
+    if not dest_sheet:
+        print(f"  WARN: Sheet '{DEST_SHEET_NAME}' not found in KL_PERFOMANCE_TRACKER.")
+        return
+    dest_sid = dest_sheet["sheetId"]
+
+    # ── find next empty row in col G ──────────────────────────────────────────
+    try:
+        existing = get_sheet_values(token, KL_PERFOMANCE_TRACKER, f"{dest_sid}!G1:G")
+        next_row = len(existing) + 1
+    except Exception:
+        next_row = 1
+
+    # ── write names ───────────────────────────────────────────────────────────
+    end_row = next_row + len(names_to_copy) - 1
+    write_sheet_values(token, KL_PERFOMANCE_TRACKER,
+                       f"{dest_sid}!G{next_row}:G{end_row}",
+                       [[n] for n in names_to_copy])
+    print(f"  OK: {len(names_to_copy)} name(s) written to '{DEST_SHEET_NAME}' col G starting row {next_row}.")
 
 
 if __name__ == "__main__":
