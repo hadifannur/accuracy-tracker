@@ -341,10 +341,18 @@ def setup_task_data_record_columns(token, sp_token, sheet_id, example_sheet_id):
 
     # Build numeric accuracy values for copying
     def to_number(text):
+        if not text or str(text).strip() == '':
+            return None
+        s = str(text).strip()
+        if s.endswith('%'):
+            try:
+                return round(float(s[:-1]) / 100, 10)
+            except ValueError:
+                return text
         try:
-            return float(text)
+            return int(s) if s.lstrip('-').isdigit() else float(s)
         except (ValueError, TypeError):
-            return text if text else None
+            return text
 
     acc_numeric = [[to_number(t)] for t in acc_texts[:n_rows]]
 
@@ -354,12 +362,11 @@ def setup_task_data_record_columns(token, sp_token, sheet_id, example_sheet_id):
         f"{sheet_id}!{s_col}2:{s_col}{last_data_row}",
         acc_numeric
     )
-    # Format accuracy after appeal as percentage with 2 decimal places
     set_cell_styles(token, sp_token, [{
         "ranges": [f"{sheet_id}!{s_col}2:{s_col}{last_data_row}"],
         "style": {"formatter": "0.00%"}
     }])
-    print(f"  OK: Accuracy values copied to '{s_col}' (accuracy after appeal) as percentage.")
+    print(f"  OK: Accuracy values copied to '{s_col}' (accuracy after appeal) as numbers.")
 
     # Write formula in Task Result (formulated) column
     formula_rows = [
@@ -379,7 +386,11 @@ def setup_task_data_record_columns(token, sp_token, sheet_id, example_sheet_id):
         f"{sheet_id}!{acc_col_letter}2:{acc_col_letter}{last_data_row}",
         acc_numeric
     )
-    print(f"  OK: Accuracy column ({acc_col_letter}) converted to numbers.")
+    set_cell_styles(token, sp_token, [{
+        "ranges": [f"{sheet_id}!{acc_col_letter}2:{acc_col_letter}{last_data_row}"],
+        "style": {"formatter": "0.00%"}
+    }])
+    print(f"  OK: Accuracy column ({acc_col_letter}) converted to numbers and formatted as percentage.")
 
     # Copy data validations for RCA Tag and Appeal Status from EXAMPLE_SHEET
     for col_letter, header_name in [(u_col, "RCA Tag"), (v_col, "Appeal Status")]:
