@@ -900,6 +900,24 @@ def copy_names_to_individual_tracker(token, sp_token, wiki_url="", link_text="")
     print(f"  OK: {len(names_to_copy)} name(s) written to '{DEST_SHEET_NAME}' G/L/M/N/C starting row {next_row}.")
 
 
+def send_lark_notification(token, message):
+    """Send a message to a Lark group chat."""
+    CHAT_ID = "REDACTED_QA_CHAT_ID"
+    mr = requests.post(
+        "https://open.feishu.cn/open-apis/im/v1/messages",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        params={"receive_id_type": "chat_id"},
+        json={"receive_id": CHAT_ID, "msg_type": "text", "content": f'{{"text": "{message}"}}'}
+    )
+    mr.raise_for_status()
+    md = mr.json()
+    if md["code"] != 0:
+        print(f"  WARN: Notification failed: {md['msg']}")
+    else:
+        print(f"  OK: Notification sent to group {CHAT_ID}.")
+
+
 if __name__ == "__main__":
     token = get_tenant_access_token()
     duplicate_task_dimension_sheets(token)
+    send_lark_notification(token, "✅ Script finished: Appeal sheets processed and Individual Performance Tracker updated.")
