@@ -1,4 +1,6 @@
+import json
 import requests
+from utils import today_midnight_ms, business_days_after_today_ms
 
 APP_ID = "REDACTED_APP_ID"
 APP_SECRET = "r3Rmoy8BZGn6Wgdl6FJ2nfN0TYwOVm4N"
@@ -672,8 +674,10 @@ def duplicate_task_dimension_sheets(token):
     rows = get_sheet_values(token, KL_PERFOMANCE_TRACKER, f"{SHEET_ID}!A1:R")
     TASK_STATUS_COL = 15
     APPEAL_DOC_COL = 17
+    ASSIGNED_SPS_COL = 9
 
     matching_rows = []
+    row_sp_map = {}  # row_num -> assigned SPs string
     for i, row in enumerate(rows[1:], start=2):
         while len(row) <= APPEAL_DOC_COL:
             row.append(None)
@@ -681,6 +685,7 @@ def duplicate_task_dimension_sheets(token):
         appeal_doc = get_cell_text(row[APPEAL_DOC_COL])
         if task_status == "Appeal Need To Be Released" and appeal_doc.strip():
             matching_rows.append(i)
+            row_sp_map[i] = get_cell_text(row[ASSIGNED_SPS_COL])
 
     if not matching_rows:
         print("No matching rows found.")
@@ -694,6 +699,7 @@ def duplicate_task_dimension_sheets(token):
     for row_num, doc in doc_tokens.items():
         sp_token = doc["token"]
         name = doc["text"]
+        assigned_sps = row_sp_map.get(row_num, "")
         print(f"\nProcessing: {name} ({sp_token})")
 
         try:
@@ -725,10 +731,12 @@ def duplicate_task_dimension_sheets(token):
                 update_task_status_released(token, doc.get("text", ""))
             except Exception as e:
                 print(f"  ERROR update_task_status_released: {e}")
+            try:
+                add_bitable_record(token, name, doc.get("link", ""), assigned_sps)
+            except Exception as e:
+                print(f"  ERROR add_bitable_record: {e}")
             processed_tasks.append(name)
             continue
-
-        print(f"  Found: [{task_dim_sheet['sheetId']}] {task_dim_sheet['title']}")
         print(f"  Duplicating as '{NEW_SHEET_NAME}'...")
 
         try:
@@ -771,6 +779,11 @@ def duplicate_task_dimension_sheets(token):
             update_task_status_released(token, doc.get("text", ""))
         except Exception as e:
             print(f"  ERROR update_task_status_released: {e}")
+
+        try:
+            add_bitable_record(token, name, doc.get("link", ""), assigned_sps)
+        except Exception as e:
+            print(f"  ERROR add_bitable_record: {e}")
 
         processed_tasks.append(name)
 
@@ -906,14 +919,44 @@ def copy_names_to_individual_tracker(token, sp_token, wiki_url="", link_text="")
     print(f"  OK: {len(names_to_copy)} name(s) written to '{DEST_SHEET_NAME}' G/L/M/N/C starting row {next_row}.")
 
 
+def add_bitable_record(token, task_name, wiki_url, assigned_sps=""):
+    """Insert a row into the Base table with task name, link, group, appeal status, appeal result and start date."""
+    BITABLE_APP = "REDACTED_BITABLE_APP"
+    BITABLE_TABLE = "REDACTED_BITABLE_TABLE"
+    fields = {
+        "Task Name": task_name,
+        "Link": {"link": wiki_url, "text": task_name} if wiki_url else {},
+        "Appeal Status": "Ongoing",
+        "Appeal Results": "To be Released",
+        "Start date": today_midnight_ms(),
+        "End date (EOD 11:59 PM)": business_days_after_today_ms(3),
+    }
+    if assigned_sps:
+        fields["Group"] = [s.strip() for s in assigned_sps.split(",") if s.strip()]
+    r = requests.post(
+        f"https://open.feishu.cn/open-apis/bitable/v1/apps/{BITABLE_APP}/tables/{BITABLE_TABLE}/records",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        json={"fields": fields}
+    )
+    r.raise_for_status()
+    d = r.json()
+    if d["code"] != 0:
+        print(f"  WARN: Bitable record insert failed: {d['msg']}")
+    else:
+        print(f"  OK: Bitable record added for '{task_name}'.")
+
+
+
+
 def send_lark_notification(token, message):
     """Send a message to a Lark group chat."""
     CHAT_ID = "REDACTED_QA_CHAT_ID"
+    content = json.dumps({"text": message})
     mr = requests.post(
         "https://open.feishu.cn/open-apis/im/v1/messages",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
         params={"receive_id_type": "chat_id"},
-        json={"receive_id": CHAT_ID, "msg_type": "text", "content": f'{{"text": "{message}"}}'}
+        json={"receive_id": CHAT_ID, "msg_type": "text", "content": content}
     )
     mr.raise_for_status()
     md = mr.json()
@@ -936,4 +979,4 @@ if __name__ == "__main__":
         )
     else:
         msg = "✅ Script finished. No tasks were processed."
-    send_lark_notification(token, msg)
+    # send_lark_notification(token, msg)
