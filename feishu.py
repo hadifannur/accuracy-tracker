@@ -735,7 +735,7 @@ def duplicate_task_dimension_sheets(token):
                 add_bitable_record(token, name, doc.get("link", ""), assigned_sps)
             except Exception as e:
                 print(f"  ERROR add_bitable_record: {e}")
-            processed_tasks.append(name)
+            processed_tasks.append((name, doc.get("link", "")))
             continue
         print(f"  Duplicating as '{NEW_SHEET_NAME}'...")
 
@@ -785,7 +785,7 @@ def duplicate_task_dimension_sheets(token):
         except Exception as e:
             print(f"  ERROR add_bitable_record: {e}")
 
-        processed_tasks.append(name)
+        processed_tasks.append((name, doc.get("link", "")))
 
     return processed_tasks
 
@@ -948,15 +948,21 @@ def add_bitable_record(token, task_name, wiki_url, assigned_sps=""):
 
 
 
-def send_lark_notification(token, message):
-    """Send a message to a Lark group chat."""
+def send_qa_notification(token, message):
+    """Send a completion notification to a Lark group chat as an interactive card."""
     CHAT_ID = "REDACTED_QA_CHAT_ID"
-    content = json.dumps({"text": message})
+    card = {
+        "config": {"wide_screen_mode": True},
+        "elements": [
+            {"tag": "div", "text": {"tag": "lark_md", "content": message}}
+        ],
+    }
+    content = json.dumps(card)
     mr = requests.post(
         "https://open.feishu.cn/open-apis/im/v1/messages",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
         params={"receive_id_type": "chat_id"},
-        json={"receive_id": CHAT_ID, "msg_type": "text", "content": content}
+        json={"receive_id": CHAT_ID, "msg_type": "interactive", "content": content}
     )
     mr.raise_for_status()
     md = mr.json()
@@ -966,17 +972,62 @@ def send_lark_notification(token, message):
         print(f"  OK: Notification sent to group {CHAT_ID}.")
 
 
+def send_appeal_announcement(token, tasks, end_date_str):
+    """Send appeal-released announcement to Group A&B. tasks is a list of (name, link) tuples."""
+    CHAT_ID = "REDACTED_APPEAL_CHAT_ID"
+    task_lines = []
+    for name, link in tasks:
+        if link:
+            task_lines.append(f"- [{name}]({link})")
+        else:
+            task_lines.append(f"- {name}")
+
+    task_block = "\n".join(task_lines)
+    markdown = (
+        "**Appeal Released Notification**\n\n"
+        "The following appeal task(s) have been released:\n\n"
+        f"{task_block}\n\n"
+        f"Appeal End Date: **{end_date_str}**\n\n"
+        "Please submit your appeals before the end date. Thank you!"
+    )
+    card = {
+        "config": {"wide_screen_mode": True},
+        "elements": [
+            {"tag": "div", "text": {"tag": "lark_md", "content": markdown}}
+        ],
+    }
+    content = json.dumps(card)
+    mr = requests.post(
+        "https://open.feishu.cn/open-apis/im/v1/messages",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+        params={"receive_id_type": "chat_id"},
+        json={"receive_id": CHAT_ID, "msg_type": "interactive", "content": content}
+    )
+    mr.raise_for_status()
+    md = mr.json()
+    if md["code"] != 0:
+        print(f"  WARN: Appeal announcement failed: {md['msg']}")
+    else:
+        print(f"  OK: Appeal announcement sent to Group A&B.")
+
+
 if __name__ == "__main__":
+    from utils import add_business_days
+    from datetime import date
     token = get_tenant_access_token()
     processed = duplicate_task_dimension_sheets(token)
     if processed:
-        task_list = "\n".join(f"• {t}" for t in processed)
+        task_list = "\n".join(f"• {name}" for name, _ in processed)
         msg = (
-            f"✅ Script finished: Appeal sheet processed and Indivual Performance Tracker Updated. {len(processed)} task(s) processed:\n"
+            f"**Script finished**\n\n"
+            f"Appeal sheet processed and Indivual Performance Tracker updated. "
+            f"**{len(processed)}** task(s) processed:\n\n"
             f"{task_list}\n\n"
-            f"⚠️ Please double-check the Individual Performance Tracker sheet and fill in the following columns for each entry:\n"
+            f"**Please double-check the Individual Performance Tracker sheet and fill in the following columns for each entry:**\n"
             f"D, F, H, I, J, K"
         )
+        end_date_str = add_business_days(date.today(), 3).strftime("%d %b %Y (%A)")
+        send_appeal_announcement(token, processed, end_date_str)
     else:
-        msg = "✅ Script finished. No tasks were processed."
-    # send_lark_notification(token, msg)
+        msg = "**Script finished**\n\nNo tasks were processed."
+    send_qa_notification(token, msg)
