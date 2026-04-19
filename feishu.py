@@ -690,6 +690,7 @@ def duplicate_task_dimension_sheets(token):
     doc_tokens = get_appeal_doc_tokens(token, SHEET_ID, matching_rows)
 
     # Step 3: for each spreadsheet, find sheet with "Task Dimension" and duplicate it
+    processed_tasks = []
     for row_num, doc in doc_tokens.items():
         sp_token = doc["token"]
         name = doc["text"]
@@ -724,6 +725,7 @@ def duplicate_task_dimension_sheets(token):
                 update_task_status_released(token, doc.get("text", ""))
             except Exception as e:
                 print(f"  ERROR update_task_status_released: {e}")
+            processed_tasks.append(name)
             continue
 
         print(f"  Found: [{task_dim_sheet['sheetId']}] {task_dim_sheet['title']}")
@@ -769,6 +771,10 @@ def duplicate_task_dimension_sheets(token):
             update_task_status_released(token, doc.get("text", ""))
         except Exception as e:
             print(f"  ERROR update_task_status_released: {e}")
+
+        processed_tasks.append(name)
+
+    return processed_tasks
 
 
 def update_task_status_released(token, task_name):
@@ -919,5 +925,15 @@ def send_lark_notification(token, message):
 
 if __name__ == "__main__":
     token = get_tenant_access_token()
-    duplicate_task_dimension_sheets(token)
-    send_lark_notification(token, "✅ Script finished: Appeal sheets processed and Individual Performance Tracker updated.")
+    processed = duplicate_task_dimension_sheets(token)
+    if processed:
+        task_list = "\n".join(f"• {t}" for t in processed)
+        msg = (
+            f"✅ Script finished: Appeal sheet processed and Indivual Performance Tracker Updated. {len(processed)} task(s) processed:\n"
+            f"{task_list}\n\n"
+            f"⚠️ Please double-check the Individual Performance Tracker sheet and fill in the following columns for each entry:\n"
+            f"D, F, H, I, J, K"
+        )
+    else:
+        msg = "✅ Script finished. No tasks were processed."
+    send_lark_notification(token, msg)
