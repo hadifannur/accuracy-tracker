@@ -1,9 +1,12 @@
 import json
+import os
 import requests
+from dotenv import load_dotenv
 from utils import today_midnight_ms, business_days_after_today_ms
 
-APP_ID = "REDACTED_APP_ID"
-APP_SECRET = "r3Rmoy8BZGn6Wgdl6FJ2nfN0TYwOVm4N"
+load_dotenv()
+APP_ID = os.environ["APP_ID"]
+APP_SECRET = os.environ["APP_SECRET"]
 KL_PERFOMANCE_TRACKER = "REDACTED_KL_TRACKER"
 EXAMPLE_SHEET = "REDACTED_EXAMPLE_SHEET"
 
