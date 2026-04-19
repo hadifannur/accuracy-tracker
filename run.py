@@ -7,8 +7,12 @@ from utils import today_midnight_ms, business_days_after_today_ms
 load_dotenv()
 APP_ID = os.environ["APP_ID"]
 APP_SECRET = os.environ["APP_SECRET"]
-KL_PERFOMANCE_TRACKER = "REDACTED_KL_TRACKER"
-EXAMPLE_SHEET = "REDACTED_EXAMPLE_SHEET"
+KL_PERFOMANCE_TRACKER = os.environ["KL_PERFOMANCE_TRACKER"]
+EXAMPLE_SHEET = os.environ["EXAMPLE_SHEET"]
+BITABLE_APP = os.environ["BITABLE_APP"]
+BITABLE_TABLE = os.environ["BITABLE_TABLE"]
+QA_CHAT_ID = os.environ["QA_CHAT_ID"]
+APPEAL_CHAT_ID = os.environ["APPEAL_CHAT_ID"]
 
 
 def get_tenant_access_token():
@@ -924,8 +928,7 @@ def copy_names_to_individual_tracker(token, sp_token, wiki_url="", link_text="")
 
 def add_bitable_record(token, task_name, wiki_url, assigned_sps=""):
     """Insert a row into the Base table with task name, link, group, appeal status, appeal result and start date."""
-    BITABLE_APP = "REDACTED_BITABLE_APP"
-    BITABLE_TABLE = "REDACTED_BITABLE_TABLE"
+
     fields = {
         "Task Name": task_name,
         "Link": {"link": wiki_url, "text": task_name} if wiki_url else {},
@@ -953,7 +956,7 @@ def add_bitable_record(token, task_name, wiki_url, assigned_sps=""):
 
 def send_qa_notification(token, message):
     """Send a completion notification to a Lark group chat as an interactive card."""
-    CHAT_ID = "REDACTED_QA_CHAT_ID"
+    CHAT_ID = QA_CHAT_ID
     card = {
         "config": {"wide_screen_mode": True},
         "elements": [
@@ -977,7 +980,7 @@ def send_qa_notification(token, message):
 
 def send_appeal_announcement(token, tasks, end_date_str):
     """Send appeal-released announcement to Group A&B. tasks is a list of (name, link) tuples."""
-    CHAT_ID = "REDACTED_APPEAL_CHAT_ID"
+    CHAT_ID = APPEAL_CHAT_ID
     task_lines = []
     for name, link in tasks:
         if link:
