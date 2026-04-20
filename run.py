@@ -731,6 +731,14 @@ def duplicate_task_dimension_sheets(token):
             except Exception as e:
                 print(f"  ERROR copy_sheet1_from_example: {e}")
             try:
+                s1_meta = get_spreadsheet_metadata(token, sp_token)
+                s1_sheet = next((s for s in s1_meta["sheets"] if s["title"] == "Sheet1"), None)
+                if s1_sheet:
+                    hide_sheet(token, sp_token, s1_sheet["sheetId"])
+                    print(f"  OK: Sheet1 hidden.")
+            except Exception as e:
+                print(f"  ERROR hiding Sheet1: {e}")
+            try:
                 copy_names_to_individual_tracker(token, sp_token, doc.get("link", ""), doc.get("text", ""))
             except Exception as e:
                 print(f"  ERROR copy_names_to_individual_tracker: {e}")
@@ -776,6 +784,15 @@ def duplicate_task_dimension_sheets(token):
             copy_sheet1_from_example(token, sp_token)
         except Exception as e:
             print(f"  ERROR copy_sheet1_from_example: {e}")
+
+        try:
+            s1_meta = get_spreadsheet_metadata(token, sp_token)
+            s1_sheet = next((s for s in s1_meta["sheets"] if s["title"] == "Sheet1"), None)
+            if s1_sheet:
+                hide_sheet(token, sp_token, s1_sheet["sheetId"])
+                print(f"  OK: Sheet1 hidden.")
+        except Exception as e:
+            print(f"  ERROR hiding Sheet1: {e}")
 
         try:
             copy_names_to_individual_tracker(token, sp_token, doc.get("link", ""), doc.get("text", ""))
