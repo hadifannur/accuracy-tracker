@@ -81,31 +81,6 @@ def get_appeal_doc_tokens(token, sheet_id, row_indices):
     return result
 
 
-def filter_appeal_need_to_be_released(token):
-    SHEET_ID = "b99216"
-    TASK_STATUS_COL = 15       # Column P (0-indexed)
-    APPEAL_DOC_COL = 17        # Column R (0-indexed)
-
-    rows = get_sheet_values(token, KL_PERFOMANCE_TRACKER, f"{SHEET_ID}!A1:R")
-
-    results = []
-    for i, row in enumerate(rows[1:], start=2):
-        while len(row) <= APPEAL_DOC_COL:
-            row.append(None)
-
-        task_status = get_cell_text(row[TASK_STATUS_COL])
-        appeal_doc = get_cell_text(row[APPEAL_DOC_COL])
-
-        if task_status == "Appeal Need To Be Released" and appeal_doc.strip():
-            results.append({
-                "row": i,
-                "Task Name/Doc": get_cell_text(row[1]),
-                "Market": get_cell_text(row[2]),
-                "Task Status": task_status,
-                "Extracted/Appeal Doc": appeal_doc,
-            })
-
-    return results
 
 
 def copy_sheet(token, spreadsheet_token, source_sheet_id, new_name):
